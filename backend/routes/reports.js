@@ -1,19 +1,33 @@
 const express = require('express');
 const router = express.Router();
-const InteractionLog = require('../models/InteractionLog');
-const User = require('../models/User');
+const supabase = require('../config/supabase');
 const { protect, authorize } = require('../middleware/authMiddleware');
 
 // Mentor-wise report (Number of interactions per mentor)
 router.get('/mentors', protect, authorize('Admin'), async (req, res) => {
     try {
-        const reports = await InteractionLog.aggregate([
-            { $group: { _id: "$mentorId", interactionCount: { $sum: 1 } } },
-            { $lookup: { from: 'users', localField: '_id', foreignField: '_id', as: 'mentor' } },
-            { $unwind: "$mentor" },
-            { $project: { _id: 1, mentorName: "$mentor.name", email: "$mentor.email", interactionCount: 1 } }
-        ]);
-        res.json(reports);
+        const { data: logs, error } = await supabase
+            .from('interaction_logs')
+            .select(`mentor_id, mentor:mentor_id ( name, email )`);
+
+        if (error) throw error;
+
+        const reportsMap = {};
+        logs.forEach(log => {
+            if (!log.mentor) return;
+            const mid = log.mentor_id;
+            if (!reportsMap[mid]) {
+                reportsMap[mid] = { 
+                    _id: mid, 
+                    mentorName: log.mentor.name, 
+                    email: log.mentor.email, 
+                    interactionCount: 0 
+                };
+            }
+            reportsMap[mid].interactionCount++;
+        });
+
+        res.json(Object.values(reportsMap));
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
@@ -22,8 +36,17 @@ router.get('/mentors', protect, authorize('Admin'), async (req, res) => {
 // Year-wise overview report
 router.get('/year', protect, authorize('Admin'), async (req, res) => {
     try {
-        const students = await User.find({ role: 'Student' });
-        const logs = await InteractionLog.find();
+        const { data: students, error: studentError } = await supabase
+            .from('users')
+            .select('*')
+            .eq('role', 'Student');
+            
+        const { data: logs, error: logError } = await supabase
+            .from('interaction_logs')
+            .select('*');
+
+        if (studentError) throw studentError;
+        if (logError) throw logError;
 
         let yearData = {};
         students.forEach(st => {
@@ -33,7 +56,7 @@ router.get('/year', protect, authorize('Admin'), async (req, res) => {
         });
 
         logs.forEach(log => {
-            const student = students.find(s => s._id.toString() === log.studentId.toString());
+            const student = students.find(s => s.id === log.student_id);
             if (student) {
                 const yr = student.year || 'Unknown';
                 if (yearData[yr]) yearData[yr].interactions += 1;
@@ -48,3 +71,4 @@ router.get('/year', protect, authorize('Admin'), async (req, res) => {
 });
 
 module.exports = router;
+
